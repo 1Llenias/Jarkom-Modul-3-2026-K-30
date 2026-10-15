@@ -632,3 +632,159 @@ Kolom `etime` pada `ps` menunjukkan proses `dhcpd` dan `dhcrelay` baru berjalan 
 Setelah kedua node direstart, DHCP Server dan DHCP Relay berjalan kembali tanpa intervensi manual. Seluruh client Network 2 dan 3 memperoleh alamat sesuai kebijakan pool, gateway semula, dan konektivitas eksternal, sementara fixed address kugisaki tetap `192.226.3.99`.
 
 ---
+
+## 11. DNS Master dan Slave untuk `jujutsu.K30.com`
+
+Utahime (`192.226.1.2`) menjadi DNS Master dan Shoko (`192.226.1.3`) menjadi DNS Slave agar nama pos dapat di-resolve tanpa menghafal alamat IP. Konfigurasi menggunakan BIND9 dan domain `jujutsu.K30.com` (`<xxxx>` pada soal diisi `K30`).
+
+### Konfigurasi
+
+| Node | Script | Peran dan pengaturan utama |
+|---|---|---|
+| utahime | [`utahime_soal11.sh`](scripts/soal_11/utahime_soal11.sh) | Membuat zona master di `/etc/bind/db.jujutsu.K30.com`; `allow-transfer` hanya ke `192.226.1.3`, serta `notify` ke Shoko. |
+| shoko | [`shoko_soal11.sh`](scripts/soal_11/shoko_soal11.sh) | Membuat zona slave dengan `masters { 192.226.1.2; }`; hasil transfer disimpan di `/var/cache/bind/db.jujutsu.K30.com`. |
+
+Zona master memiliki SOA dengan server utama `ns1.jujutsu.K30.com`, kontak `admin.jujutsu.K30.com`, dan serial awal `2026101401`. Record NS menunjuk `ns1` (Utahime) dan `ns2` (Shoko), dengan record A masing-masing `192.226.1.2` dan `192.226.1.3`. Record A untuk `utahime`, `shoko`, dan `gojo` juga dibuat; `gojo.jujutsu.K30.com` mengarah ke `192.226.1.4`. Kedua server mengizinkan query dari client dan tidak menyediakan recursion.
+
+Script master memeriksa konfigurasi dengan `named-checkconf` dan file zona dengan `named-checkzone`, lalu me-restart layanan. Pada script Shoko, perintah `named-checkzone` masih menunjuk `/etc/bind/db.jujutsu.K30.com` (path master), sedangkan file zona slave sebenarnya berada di `/var/cache/bind/db.jujutsu.K30.com` setelah transfer. Karena itu, pemeriksaan zona slave dilakukan setelah file tersebut terbentuk.
+
+### Sinkronisasi dan pengujian
+
+1. Jalankan script konfigurasi pada Utahime, lalu pada Shoko. Periksa file zona hasil transfer di Shoko dengan `ls -l /var/cache/bind/`.
+2. Jalankan [`utahime_soal11_test.sh`](scripts/soal_11/utahime_soal11_test.sh) di Utahime. Script ini menaikkan serial menjadi `2026101402`, menambahkan `test.jujutsu.K30.com A 192.226.1.99`, lalu menjalankan `rndc reload`. Pengaturan `notify` membuat Shoko memeriksa serial dan mengambil zona terbaru dari master.
+3. Jalankan [`shoko_soal11_test.sh`](scripts/soal_11/shoko_soal11_test.sh) di Shoko untuk melihat file zona serta meng-query SOA dan record `test`. Dari client, misalnya Itadori, bandingkan jawaban kedua server:
+
+   ```sh
+   dig @192.226.1.2 jujutsu.K30.com SOA +short
+   dig @192.226.1.3 jujutsu.K30.com SOA +short
+   dig @192.226.1.2 test.jujutsu.K30.com A +short
+   dig @192.226.1.3 test.jujutsu.K30.com A +short
+   ```
+
+Serial SOA `2026101402` pada kedua server menunjukkan bahwa Shoko sudah menerima versi zona terbaru; record `test` seharusnya menghasilkan `192.226.1.99` dari keduanya. Query A untuk nama pos dan NS untuk zona juga dapat memastikan nama serta kedua server DNS terdaftar.
+
+### Bukti query dari Itadori
+
+**SOA di Utahime dan Shoko memiliki serial `2026101402`**
+
+![](./assets/11-1-evidence_from_itadori.png)
+
+**`gojo.jujutsu.K30.com` dijawab sebagai `192.226.1.4` oleh kedua server**
+
+![](./assets/11-2-annother_evidence_from%20_itadori.png)
+
+**Record NS di Shoko menunjuk `ns1` dan `ns2` beserta alamatnya**
+
+![](./assets/11-3-another_evidence_from_itadori.png)
+
+---
+
+## 12. A Record, CNAME, Reverse DNS, dan DNS Forwarder
+
+Pintu masuk utama domain `jujutsu.K30.com` diarahkan ke Gojo (`192.226.1.4`). Nama `www.jujutsu.K30.com` dibuat sebagai alias domain utama. Zona reverse DNS untuk subnet `192.226.1.0/24` digunakan agar alamat IP dapat dicari kembali melalui PTR. BIND9 juga meneruskan query domain internet ke gateway `192.168.122.1`.
+
+### Konfigurasi pada script
+
+| Node | Script | Pengaturan |
+|---|---|---|
+| Utahime | [`utahime_soal12.sh`](scripts/soal_12/utahime_soal12.sh) | Menambahkan `@ IN A 192.226.1.4` dan `www IN CNAME jujutsu.K30.com.` pada zona forward dengan serial `2026101403`; membuat zona master `1.226.192.in-addr.arpa` dan mengizinkan transfer ke Shoko. |
+| Shoko | [`shoko_soal12.sh`](scripts/soal_12/shoko_soal12.sh) | Menjadi slave untuk zona forward dan reverse, dengan Utahime (`192.226.1.2`) sebagai master. |
+| Keduanya | Kedua script di atas | Mengaktifkan recursion dan `forward only` ke `192.168.122.1`, sehingga query di luar zona lokal dikirim ke DNS gateway. |
+
+Record `4 IN PTR` pada zona reverse mewakili IP `192.226.1.4`. Setelah perubahan zona dan `rndc reload`, Shoko dapat menerima pembaruan melalui mekanisme transfer zona yang telah disiapkan pada Soal 11.
+
+### Pengujian dari Itadori
+
+Script [`itadori_soal12_test.sh`](scripts/soal_12/itadori_soal12_test.sh) menjalankan query CNAME pada kedua server, A record domain utama, PTR IP Gojo pada kedua server, serta query dan `ping` ke `google.com`. Perintah inti yang dapat dijalankan langsung:
+
+```sh
+dig @192.226.1.2 www.jujutsu.K30.com CNAME +noall +answer
+dig @192.226.1.3 www.jujutsu.K30.com CNAME +noall +answer
+dig @192.226.1.2 jujutsu.K30.com A +short
+dig @192.226.1.2 -x 192.226.1.4 +noall +answer
+dig @192.226.1.3 -x 192.226.1.4 +noall +answer
+dig @192.226.1.2 google.com +short
+dig @192.226.1.3 google.com +short
+ping -c3 google.com
+```
+
+Hasil pada gambar menunjukkan CNAME `www` menuju `jujutsu.K30.com`, A record domain utama menuju `192.226.1.4`, kedua DNS menjawab query PTR, dan `google.com` berhasil di-resolve serta di-ping (3 paket diterima).
+
+![](./assets/12-1-evidence_from_itadori.png)
+
+**Catatan ketidaksesuaian:** PTR dalam [`utahime_soal12.sh`](scripts/soal_12/utahime_soal12.sh) saat ini menunjuk `jujutsu.K01.com.`; hasil `dig` pada gambar juga menunjukkan `K01`, sehingga syarat reverse DNS kembali ke domain resmi `jujutsu.K30.com` belum terpenuhi. SOA dan NS zona reverse memakai `K01` pula. Selain itu, baris `named-checkzone` untuk zona forward mengacu pada file `db.jujutsu.K01.com` yang tidak dibuat oleh script. Sebelum menganggap konfigurasi selesai, ubah referensi tersebut menjadi `K30`, jalankan validasi zona yang benar, lalu ulangi query PTR hingga jawabannya `jujutsu.K30.com.`.
+
+---
+
+## 13. Replikasi MariaDB Master–Slave
+
+Yaga (`192.226.4.9`) menjadi DB-Master dan Inumaki (`192.226.4.10`) menjadi DB-Slave untuk database `db_shibuya_K30` (`<xxxx>` diisi `K30`). Tabel `request_logs` menyimpan `id`, `client_ip`, `request_path`, dan `created_at`.
+
+### Konfigurasi
+
+| Node | Script | Pengaturan utama |
+|---|---|---|
+| yaga | [`yaga_soal_13.sh`](scripts/soal_13/yaga_soal_13.sh) | MariaDB mendengarkan pada `0.0.0.0`, memakai `server-id=1`, `log_bin=mysql-bin`, dan `binlog_format=MIXED`; membuat database dan tabel. |
+| inumaki | [`inumaki_soal_13.sh`](scripts/soal_13/inumaki_soal_13.sh) | MariaDB memakai `server-id=2`, `relay_log=relay-bin`, dan `read_only=1`; menjalankan `CHANGE MASTER TO` menuju Yaga dengan `MASTER_USE_GTID=slave_pos`, lalu `START SLAVE`. |
+
+Pada master, akun `repl`@`192.226.4.%` diberi hak `REPLICATION SLAVE`. Akun `shibuya`@`192.226.4.%` diberi hak pada `db_shibuya_K30.*` agar node Network 4 dapat mengakses database dari jarak jauh. Pola host ini membatasi asal koneksi ke Network 4; alamat `bind-address=0.0.0.0` membuat MariaDB menerima koneksi pada interface jaringan.
+
+### Pengujian dan bukti
+
+1. Jalankan script konfigurasi Yaga, lalu Inumaki. Script Inumaki memeriksa `SHOW SLAVE STATUS\G` dan isi `request_logs`.
+2. Jalankan [`yaga_soal_13_test.sh`](scripts/soal_13/yaga_soal_13_test.sh) untuk memeriksa binary log dan `server_id`, lalu menyisipkan baris baru ke `request_logs`.
+3. Jalankan [`inumaki_soal_13_test.sh`](scripts/soal_13/inumaki_soal_13_test.sh) **setelah** insert untuk memastikan `Slave_IO_Running` dan `Slave_SQL_Running` bernilai `Yes`, `Seconds_Behind_Master` kembali `0`, serta baris baru tampil pada slave. [`geto_soal_13_test.sh`](scripts/soal_13/geto_soal_13_test.sh) menguji koneksi remote dari node Network 4 ke kedua server menggunakan akun `shibuya`.
+
+Gambar pertama menunjukkan `log_bin=ON`, `server_id=1`, insert baris `id=6` dengan path `/test-154025` pada Yaga, hak akses kedua akun, dan query remote dari Geto ke Inumaki (`192.226.4.8`) yang sudah menampilkan baris `id=6` tersebut. Gambar kedua menunjukkan Inumaki terhubung ke `192.226.4.9`, kedua thread replikasi berjalan, `Seconds_Behind_Master=0`, serta lima baris pertama tersedia pada slave saat pemeriksaan itu diambil.
+
+![](./assets/13-1-evidence1.png)
+
+![](./assets/13-2-evicdeence2.png)
+
+Query Geto ke alamat slave pada gambar pertama membuktikan baris baru di master telah tersalin ke Inumaki. Tangkapan layar terminal Inumaki di gambar kedua diambil sebelum baris `id=6` tampil, sehingga jumlah barisnya berbeda.
+
+---
+
+## 14. Web Worker, API Worker, dan Pembatasan Akses
+
+Network 4 menempatkan Maki (`192.226.4.3`) dan Panda (`192.226.4.4`) sebagai web worker, serta Nanami (`192.226.4.5`), Todo (`192.226.4.6`), dan Kirara (`192.226.4.7`) sebagai API worker. Web worker ditujukan untuk virtual host `www.jujutsu.K30.com` yang menampilkan hostname masing-masing melalui Nginx dan PHP-FPM. API worker ditujukan untuk `api.jujutsu.K30.com` dan mencatat request ke tabel `db_shibuya_K30.request_logs` pada Yaga (`192.226.4.9`).
+
+### Alur akses yang diuji
+
+| Layanan | Worker | Jalur yang diizinkan | Akses langsung dari client |
+|---|---|---|---|
+| Web | Maki dan Panda | Proxy web yang ditentukan | Ditolak |
+| API | Nanami, Todo, dan Kirara | Geto (`192.226.4.2`) | Ditolak |
+
+Script [`itadori_geto_soal_14_test.sh`](scripts/soal_14/itadori_geto_soal_14_test.sh) mengirim `curl` ke kelima IP worker dengan header `Host` sesuai virtual host. Untuk membandingkan pembatasan sumber, perintah yang sama dijalankan dari client Itadori dan dari jalur yang diizinkan. Kode HTTP `403` menunjukkan permintaan ditolak oleh worker, sedangkan `200` menunjukkan layanan merespons.
+
+### Hasil dan bukti
+
+Tangkapan layar pertama memperlihatkan permintaan Itadori ke Maki, Panda, dan Nanami mendapat `403 Forbidden`. Dari Geto, Maki dan Panda menjawab `200 OK` dengan halaman frontend yang menyebut nama worker; Nanami menjawab `200 OK` dengan respons JSON API. Tangkapan layar kedua memperlihatkan baris log baru di Yaga dengan `client_ip=192.226.4.2`, sesuai alamat Geto.
+
+![](./assets/14-1-evidence(curl_ok_in_geto_forbidden_in_itadori).png)
+
+![](./assets/14-2-yaga-db-log.png)
+
+**Batas bukti:** [`maki_panda_soal_14.sh`](scripts/soal_14/maki_panda_soal_14.sh) dan [`nanami_kirara_todo_soal_14.sh`](scripts/soal_14/nanami_kirara_todo_soal_14.sh) masih kosong, sehingga konfigurasi Nginx, PHP-FPM, virtual host, dan aturan pembatasan IP belum dapat diverifikasi dari script di repo. Gambar juga belum memperlihatkan hasil Todo dan Kirara atau permintaan client melalui reverse proxy web. Uji dari Geto pada gambar adalah `curl` langsung ke IP worker, sehingga belum membuktikan alur reverse proxy dari client. Untuk melengkapi verifikasi, simpan konfigurasi worker dan uji `curl` melalui domain proxy serta akses langsung ke kelima worker dari client.
+
+---
+
+## 15. Load Balancer API Internal pada Geto
+
+Geto (`192.226.4.2`) menggunakan Nginx sebagai load balancer internal untuk API. Upstream `api_cluster` pada [`geto_soal_15.sh`](scripts/soal_15/geto_soal_15.sh) berisi Nanami (`192.226.4.5:80`) dengan `weight=3` dan Todo (`192.226.4.6:80`) dengan `weight=1`. Dengan Weighted Round Robin, dari setiap empat request yang diteruskan, sekitar tiga diarahkan ke Nanami dan satu ke Todo ketika kedua worker tersedia.
+
+Virtual host `api.jujutsu.K30.com` mendengarkan pada port 80 dan meneruskan request ke `http://api_cluster`. Header `Host` disetel ke domain API, sedangkan `X-Real-IP` dan `X-Forwarded-For` membawa alamat client yang mengakses Geto. Script memvalidasi konfigurasi dengan `nginx -t`, menjalankan Nginx, lalu mencoba endpoint lokal `/uji-geto`.
+
+### Pengujian distribusi
+
+Dari Maki (`192.226.4.3`) di Network 4, [`maki_soal_15_test.sh`](scripts/soal_15/maki_soal_15_test.sh) mengirim 40 request ke `http://192.226.4.2/lb-1` sampai `/lb-40` dengan header `Host: api.jujutsu.K30.com`. Respons JSON dikelompokkan berdasarkan nilai `worker`:
+
+| Worker | Bobot | Respons dari 40 request | Persentase |
+|---|---:|---:|---:|
+| Nanami | 3 | 30 | 75% |
+| Todo | 1 | 10 | 25% |
+
+Hasil tersebut menunjukkan rasio respons **30:10 = 3:1**, sesuai bobot upstream. [`yaga_soal_15_test.sh`](scripts/soal_15/yaga_soal_15_test.sh) memeriksa sepuluh log `/lb-*` terbaru pada database Yaga; tangkapan layar memperlihatkan path `/lb-31` sampai `/lb-40` tercatat dengan `client_ip=192.226.4.3` (Maki). Log ini membuktikan request API juga tersimpan di database, sementara rasio beban dibuktikan oleh hitungan respons worker.
+
+![](./assets/15-1-Load_balancer_RR3:1.png)
